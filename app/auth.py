@@ -6,17 +6,11 @@ from fastapi import Depends, HTTPException, status
 from fastapi.security import OAuth2PasswordBearer
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
-from enum import Enum as PyEnum
 
 from .config import settings
 from .database import get_db
 from . import models, schemas
-
-
-class Role(str, PyEnum):
-    ADMIN = "admin"
-    OPERATOR = "operator"
-    VIEWER = "viewer"
+from .models import Role
 
 
 class TokenData(BaseModel):
@@ -68,12 +62,27 @@ def create_access_token(data: dict, expires_delta: Optional[timedelta] = None) -
     return encoded_jwt
 
 
-def authenticate_user(username: str, password: str):
-    if username != _ADMIN_USER["username"]:
+def authenticate_user(db: Session, username: str, password: str):
+    user = db.query(models.User).filter(models.User.username == username).first()
+    if user is None:
+        if username == settings.admin_username and verify_password(password, _ADMIN_USER["hashed_password"]):
+            return {
+                "username": _ADMIN_USER["username"],
+                "role": Role.ADMIN,
+                "email": _ADMIN_USER["email"],
+                "is_active": _ADMIN_USER["is_active"]
+            }
         return None
-    if not verify_password(password, _ADMIN_USER["hashed_password"]):
+    if not verify_password(password, user.password_hash):
         return None
-    return _ADMIN_USER
+    if not user.is_active:
+        return None
+    return {
+        "username": user.username,
+        "role": user.role,
+        "email": user.email,
+        "is_active": user.is_active
+    }
 
 
 async def get_current_user(
@@ -95,18 +104,30 @@ async def get_current_user(
     except JWTError:
         raise credentials_exception
 
-    if token_data.username != _ADMIN_USER["username"]:
+    user = db.query(models.User).filter(models.User.username == token_data.username).first()
+    if user is None:
+        if token_data.username == _ADMIN_USER["username"]:
+            return {
+                "username": token_data.username,
+                "role": token_data.role or Role.ADMIN,
+                "email": _ADMIN_USER["email"],
+                "is_active": _ADMIN_USER["is_active"]
+            }
         raise credentials_exception
 
+    if not user.is_active:
+        raise HTTPException(status_code=400, detail="用户已禁用")
+
     return {
-        "username": token_data.username,
-        "role": token_data.role or Role.ADMIN,
-        "email": _ADMIN_USER["email"]
+        "username": user.username,
+        "role": user.role,
+        "email": user.email,
+        "is_active": user.is_active
     }
 
 
 async def get_current_active_user(current_user=Depends(get_current_user)):
-    if not _ADMIN_USER["is_active"]:
+    if not current_user["is_active"]:
         raise HTTPException(status_code=400, detail="用户已禁用")
     return current_user
 

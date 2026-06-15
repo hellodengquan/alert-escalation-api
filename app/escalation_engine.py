@@ -7,6 +7,11 @@ import logging
 from . import models, schemas, crud
 from .notifications import notification_service
 from .config import settings
+from .timezone_utils import (
+    now_utc, to_utc, to_tz, get_default_tz,
+    calculate_wait_seconds_with_tz, get_escalation_deadline,
+    format_datetime_tz
+)
 
 logger = logging.getLogger(__name__)
 
@@ -41,12 +46,48 @@ class EscalationEngine:
     def _calculate_actual_wait_seconds(
         self,
         alert: models.AlertRecord,
-        now: datetime
+        now: datetime,
+        respect_business_hours: bool = False,
+        timezone: Optional[str] = None
     ) -> int:
         base_time = alert.last_escalated_at or alert.triggered_at
         if base_time is None:
             return 0
-        return int((now - base_time).total_seconds())
+
+        effective_tz = timezone or settings.default_timezone
+
+        if respect_business_hours:
+            return calculate_wait_seconds_with_tz(
+                base_time, now,
+                respect_business_hours=True,
+                tz=effective_tz
+            )
+        else:
+            base_utc = to_utc(base_time)
+            now_utc_time = to_utc(now)
+            return int((now_utc_time - base_utc).total_seconds())
+
+    def _get_effective_deadline(
+        self,
+        alert: models.AlertRecord,
+        wait_minutes: int,
+        respect_business_hours: bool = False,
+        timezone: Optional[str] = None
+    ) -> datetime:
+        base_time = alert.last_escalated_at or alert.triggered_at
+        if base_time is None:
+            return now_utc() + timedelta(minutes=wait_minutes)
+
+        effective_tz = timezone or settings.default_timezone
+
+        if respect_business_hours:
+            return get_escalation_deadline(
+                base_time, wait_minutes,
+                respect_business_hours=True,
+                tz=effective_tz
+            )
+        else:
+            return to_utc(base_time) + timedelta(minutes=wait_minutes)
 
     def _should_escalate(
         self,
@@ -55,7 +96,7 @@ class EscalationEngine:
         now: Optional[datetime] = None
     ) -> Tuple[bool, int, Optional[int]]:
         if now is None:
-            now = datetime.now()
+            now = now_utc()
 
         if alert.status not in [models.AlertStatus.PENDING, models.AlertStatus.ESCALATED]:
             return False, 0, None
@@ -67,7 +108,14 @@ class EscalationEngine:
         if actual_rule is None:
             return False, 0, None
 
-        actual_wait_seconds = self._calculate_actual_wait_seconds(alert, now)
+        respect_business = getattr(actual_rule, "respect_business_hours", False)
+        timezone = getattr(actual_rule, "timezone", None)
+
+        actual_wait_seconds = self._calculate_actual_wait_seconds(
+            alert, now,
+            respect_business_hours=respect_business,
+            timezone=timezone
+        )
         wait_seconds = actual_rule.wait_minutes * 60
 
         return actual_wait_seconds >= wait_seconds, actual_wait_seconds, actual_rule.wait_minutes
@@ -131,7 +179,7 @@ class EscalationEngine:
         now: Optional[datetime] = None
     ) -> Dict[str, Any]:
         if now is None:
-            now = datetime.now()
+            now = now_utc()
 
         current_level = alert.current_level or models.EscalationLevel.L1
         from_level = current_level
@@ -146,7 +194,14 @@ class EscalationEngine:
             }
 
         rule = self._get_rule_for_level(next_level)
-        actual_wait_seconds = self._calculate_actual_wait_seconds(alert, now)
+
+        respect_business = getattr(rule, "respect_business_hours", False) if rule else False
+        timezone = getattr(rule, "timezone", None) if rule else None
+        actual_wait_seconds = self._calculate_actual_wait_seconds(
+            alert, now,
+            respect_business_hours=respect_business,
+            timezone=timezone
+        )
 
         current_rule = crud.get_escalation_rule(self.db, alert.escalation_rule_id) if alert.escalation_rule_id else None
         wait_minutes = current_rule.wait_minutes if current_rule else None
@@ -187,6 +242,8 @@ class EscalationEngine:
                 target = active_rule.notify_webhook if active_rule else None
             elif result.channel == "sms":
                 target = active_rule.notify_phone if active_rule else None
+            elif result.channel == "pagerduty":
+                target = settings.pagerduty_service_id or "default"
             else:
                 target = settings.slack_channel
 
@@ -200,7 +257,8 @@ class EscalationEngine:
                 subject=f"告警升级 {next_level}: {alert.title}",
                 content=f"从 {from_level} 升级到 {next_level}",
                 status="success" if result.success else "failed",
-                error_message=None if result.success else result.message
+                error_message=None if result.success else result.message,
+                retry_count=result.retry_count
             )
 
         self.db.commit()
@@ -223,7 +281,7 @@ class EscalationEngine:
         now: Optional[datetime] = None
     ) -> Optional[Dict[str, Any]]:
         if now is None:
-            now = datetime.now()
+            now = now_utc()
 
         if alert.status in [models.AlertStatus.ACKNOWLEDGED, models.AlertStatus.RESOLVED, models.AlertStatus.CLOSED]:
             return None
@@ -245,7 +303,7 @@ class EscalationEngine:
         now: Optional[datetime] = None
     ) -> List[Dict[str, Any]]:
         if now is None:
-            now = datetime.now()
+            now = now_utc()
 
         pending_alerts = self.db.query(models.AlertRecord).filter(
             and_(
@@ -269,7 +327,8 @@ class EscalationEngine:
 
     def get_escalation_chain_status(
         self,
-        alert: models.AlertRecord
+        alert: models.AlertRecord,
+        display_timezone: Optional[str] = None
     ) -> Dict[str, Any]:
         histories = self.db.query(models.EscalationHistory).filter(
             models.EscalationHistory.alert_record_id == alert.id
@@ -277,10 +336,27 @@ class EscalationEngine:
 
         current_rule = crud.get_escalation_rule(self.db, alert.escalation_rule_id) if alert.escalation_rule_id else None
 
-        now = datetime.now()
-        actual_wait_seconds = self._calculate_actual_wait_seconds(alert, now)
+        respect_business = getattr(current_rule, "respect_business_hours", False) if current_rule else False
+        rule_timezone = getattr(current_rule, "timezone", None) if current_rule else None
+        display_tz = display_timezone or rule_timezone or settings.default_timezone
+
+        now = now_utc()
+        actual_wait_seconds = self._calculate_actual_wait_seconds(
+            alert, now,
+            respect_business_hours=respect_business,
+            timezone=rule_timezone
+        )
         wait_seconds = current_rule.wait_minutes * 60 if current_rule else 0
         remaining_seconds = max(0, wait_seconds - actual_wait_seconds)
+
+        if remaining_seconds > 0 and current_rule:
+            will_escalate_at = self._get_effective_deadline(
+                alert, current_rule.wait_minutes,
+                respect_business_hours=respect_business,
+                timezone=rule_timezone
+            )
+        else:
+            will_escalate_at = None
 
         next_level = self._get_next_level(alert.current_level or models.EscalationLevel.L1)
         next_rule = self._get_rule_for_level(next_level)
@@ -294,11 +370,16 @@ class EscalationEngine:
             "actual_wait_seconds": actual_wait_seconds,
             "wait_threshold_seconds": wait_seconds,
             "remaining_seconds": remaining_seconds,
-            "will_escalate_at": now + timedelta(seconds=remaining_seconds) if remaining_seconds > 0 else None,
+            "will_escalate_at": will_escalate_at,
+            "will_escalate_at_local": format_datetime_tz(will_escalate_at, display_tz) if will_escalate_at else None,
+            "display_timezone": display_tz,
+            "respect_business_hours": respect_business,
             "current_rule": {
                 "id": current_rule.id,
                 "name": current_rule.name,
-                "wait_minutes": current_rule.wait_minutes
+                "wait_minutes": current_rule.wait_minutes,
+                "timezone": rule_timezone,
+                "respect_business_hours": respect_business
             } if current_rule else None,
             "next_rule": {
                 "id": next_rule.id,
@@ -314,6 +395,7 @@ class EscalationEngine:
                     "to_level": h.to_level,
                     "trigger_type": h.trigger_type,
                     "triggered_at": h.triggered_at,
+                    "triggered_at_local": format_datetime_tz(h.triggered_at, display_tz) if h.triggered_at else None,
                     "reason": h.reason,
                     "notified_user": h.notified_user_name
                 }

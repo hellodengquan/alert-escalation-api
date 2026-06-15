@@ -27,6 +27,12 @@ class AlertStatus(str, PyEnum):
     CLOSED = "closed"
 
 
+class Role(str, PyEnum):
+    ADMIN = "admin"
+    OPERATOR = "operator"
+    VIEWER = "viewer"
+
+
 class DutySchedule(Base):
     __tablename__ = "duty_schedules"
 
@@ -57,6 +63,9 @@ class EscalationRule(Base):
     notify_email = Column(String(200))
     notify_phone = Column(String(50))
     notify_webhook = Column(String(500))
+    notify_pagerduty = Column(Boolean, default=False)
+    respect_business_hours = Column(Boolean, default=False)
+    timezone = Column(String(50))
     is_active = Column(Integer, default=1)
     priority = Column(Integer, default=0)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
@@ -129,3 +138,17 @@ class NotificationLog(Base):
     sent_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
     alert_record = relationship("AlertRecord", back_populates="notification_logs")
+
+
+class User(Base):
+    __tablename__ = "users"
+
+    id = Column(Integer, primary_key=True, index=True)
+    username = Column(String(50), unique=True, nullable=False, index=True)
+    password_hash = Column(String(255), nullable=False)
+    role = Column(Enum(Role), nullable=False, default=Role.VIEWER)
+    email = Column(String(200))
+    full_name = Column(String(100))
+    is_active = Column(Boolean, default=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    updated_at = Column(DateTime(timezone=True), onupdate=func.now())

@@ -2,8 +2,7 @@ from pydantic import BaseModel, Field
 from datetime import datetime, timedelta
 from typing import Optional, List, Dict, Any
 
-from .models import DutyType, EscalationLevel, AlertStatus
-from .auth import Role
+from .models import DutyType, EscalationLevel, AlertStatus, Role
 
 
 class DutyScheduleBase(BaseModel):
@@ -55,6 +54,9 @@ class EscalationRuleBase(BaseModel):
     notify_email: Optional[str] = Field(None, max_length=200, description="通知邮箱")
     notify_phone: Optional[str] = Field(None, max_length=50, description="通知电话")
     notify_webhook: Optional[str] = Field(None, max_length=500, description="通知Webhook地址")
+    notify_pagerduty: bool = Field(False, description="是否启用PagerDuty通知")
+    respect_business_hours: bool = Field(False, description="是否仅工作时间计时")
+    timezone: Optional[str] = Field(None, max_length=50, description="时区，如 Asia/Shanghai")
     is_active: int = Field(1, description="是否启用 1-启用 0-禁用")
     priority: int = Field(0, description="优先级")
 
@@ -72,6 +74,9 @@ class EscalationRuleUpdate(BaseModel):
     notify_email: Optional[str] = Field(None, max_length=200)
     notify_phone: Optional[str] = Field(None, max_length=50)
     notify_webhook: Optional[str] = Field(None, max_length=500)
+    notify_pagerduty: Optional[bool] = None
+    respect_business_hours: Optional[bool] = None
+    timezone: Optional[str] = Field(None, max_length=50)
     is_active: Optional[int] = None
     priority: Optional[int] = None
 
@@ -257,6 +262,9 @@ class EscalationChainStatus(BaseModel):
     wait_threshold_seconds: int
     remaining_seconds: int
     will_escalate_at: Optional[datetime] = None
+    will_escalate_at_local: Optional[str] = None
+    display_timezone: Optional[str] = None
+    respect_business_hours: Optional[bool] = None
     current_rule: Optional[Dict[str, Any]] = None
     next_rule: Optional[Dict[str, Any]] = None
     history_count: int
@@ -279,3 +287,20 @@ class BatchEscalationResponse(BaseModel):
     total_escalated: int
     escalations: List[EscalationProcessResponse]
     checked_at: datetime
+
+
+class WebhookTestRequest(BaseModel):
+    url: str = Field(..., description="Webhook 测试地址")
+
+
+class NotificationChannelStatus(BaseModel):
+    channel: str
+    configured: bool
+    enabled: bool
+
+
+class SystemInfoResponse(BaseModel):
+    version: str
+    default_timezone: str
+    notification_channels: List[NotificationChannelStatus]
+    database_migration_head: Optional[str] = None

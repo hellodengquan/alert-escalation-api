@@ -7,6 +7,7 @@ from ..database import get_db
 from .. import schemas, crud, models, auth
 from ..escalation_engine import EscalationEngine
 from ..notifications import notification_service
+from ..timezone_utils import now_utc
 
 router = APIRouter(prefix="/api/alert-records", tags=["告警触发记录"])
 
@@ -78,6 +79,7 @@ def get_record_by_alert_id(
 @router.get("/{record_id}/escalation-chain", response_model=schemas.EscalationChainStatus, summary="获取升级链状态")
 def get_escalation_chain_status(
     record_id: int,
+    display_timezone: Optional[str] = Query(None, description="显示时区，如 America/New_York，默认使用规则时区或系统默认时区"),
     db: Session = Depends(get_db),
     _=Depends(auth.viewer_required)
 ):
@@ -85,7 +87,7 @@ def get_escalation_chain_status(
     if db_record is None:
         raise HTTPException(status_code=404, detail="告警记录不存在")
     engine = EscalationEngine(db)
-    return engine.get_escalation_chain_status(db_record)
+    return engine.get_escalation_chain_status(db_record, display_timezone=display_timezone)
 
 
 @router.get("/{record_id}/histories", summary="获取告警升级历史")
@@ -211,7 +213,7 @@ def simulate_timeout(
     if db_record is None:
         raise HTTPException(status_code=404, detail="告警记录不存在")
 
-    simulated_now = datetime.now() + timedelta(minutes=simulate_minutes)
+    simulated_now = now_utc() + timedelta(minutes=simulate_minutes)
     engine = EscalationEngine(db)
     result = engine.process_escalation_chain(
         alert=db_record,

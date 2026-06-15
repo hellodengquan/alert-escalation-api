@@ -15,7 +15,7 @@ def login(
     form_data: OAuth2PasswordRequestForm = Depends(),
     db: Session = Depends(get_db)
 ):
-    user = auth.authenticate_user(form_data.username, form_data.password)
+    user = auth.authenticate_user(db, form_data.username, form_data.password)
     if not user:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -43,7 +43,7 @@ def login_json(
     request: schemas.LoginRequest,
     db: Session = Depends(get_db)
 ):
-    user = auth.authenticate_user(request.username, request.password)
+    user = auth.authenticate_user(db, request.username, request.password)
     if not user:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,

@@ -67,6 +67,50 @@ def auth_headers(client):
 
 
 @pytest.fixture(scope="function")
+def viewer_auth_headers(client, db_session):
+    from app import models, auth
+    viewer_user = models.User(
+        username="test_viewer",
+        password_hash=auth.get_password_hash("viewer123"),
+        role="viewer",
+        email="viewer@test.com",
+        full_name="测试查看员"
+    )
+    db_session.add(viewer_user)
+    db_session.commit()
+    db_session.refresh(viewer_user)
+
+    response = client.post(
+        "/api/auth/login",
+        data={"username": "test_viewer", "password": "viewer123"}
+    )
+    token = response.json()["access_token"]
+    return {"Authorization": f"Bearer {token}"}
+
+
+@pytest.fixture(scope="function")
+def operator_auth_headers(client, db_session):
+    from app import models, auth
+    operator_user = models.User(
+        username="test_operator",
+        password_hash=auth.get_password_hash("operator123"),
+        role="operator",
+        email="operator@test.com",
+        full_name="测试操作员"
+    )
+    db_session.add(operator_user)
+    db_session.commit()
+    db_session.refresh(operator_user)
+
+    response = client.post(
+        "/api/auth/login",
+        data={"username": "test_operator", "password": "operator123"}
+    )
+    token = response.json()["access_token"]
+    return {"Authorization": f"Bearer {token}"}
+
+
+@pytest.fixture(scope="function")
 def test_duty_schedule(client, auth_headers):
     response = client.post(
         "/api/duty-schedules",
