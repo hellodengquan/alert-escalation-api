@@ -297,3 +297,131 @@ def delete_alert_record(db: Session, record_id: int):
     db.delete(db_record)
     db.commit()
     return True
+
+
+def get_escalation_history(
+    db: Session,
+    alert_record_id: Optional[int] = None,
+    skip: int = 0,
+    limit: int = 100
+):
+    query = db.query(models.EscalationHistory)
+    if alert_record_id:
+        query = query.filter(models.EscalationHistory.alert_record_id == alert_record_id)
+    total = query.count()
+    items = query.order_by(models.EscalationHistory.triggered_at.desc()).offset(skip).limit(limit).all()
+    return total, items
+
+
+def get_escalation_history_by_id(db: Session, history_id: int):
+    return db.query(models.EscalationHistory).filter(models.EscalationHistory.id == history_id).first()
+
+
+def get_notification_logs(
+    db: Session,
+    alert_record_id: Optional[int] = None,
+    channel: Optional[str] = None,
+    status: Optional[str] = None,
+    skip: int = 0,
+    limit: int = 100
+):
+    query = db.query(models.NotificationLog)
+    if alert_record_id:
+        query = query.filter(models.NotificationLog.alert_record_id == alert_record_id)
+    if channel:
+        query = query.filter(models.NotificationLog.channel == channel)
+    if status:
+        query = query.filter(models.NotificationLog.status == status)
+    total = query.count()
+    items = query.order_by(models.NotificationLog.sent_at.desc()).offset(skip).limit(limit).all()
+    return total, items
+
+
+def get_notification_log_by_id(db: Session, log_id: int):
+    return db.query(models.NotificationLog).filter(models.NotificationLog.id == log_id).first()
+
+
+def check_duty_conflicts(
+    db: Session,
+    user_name: str,
+    start_time: datetime,
+    end_time: datetime,
+    exclude_schedule_id: Optional[int] = None
+):
+    query = db.query(models.DutySchedule).filter(
+        and_(
+            models.DutySchedule.user_name == user_name,
+            models.DutySchedule.start_time < end_time,
+            models.DutySchedule.end_time > start_time
+        )
+    )
+    if exclude_schedule_id:
+        query = query.filter(models.DutySchedule.id != exclude_schedule_id)
+    return query.all()
+
+
+def create_duty_schedule_with_conflict_check(
+    db: Session,
+    schedule: schemas.DutyScheduleCreate,
+    conflict_strategy: str = "reject"
+):
+    from .escalation_engine import resolve_duty_conflicts
+
+    if conflict_strategy != "skip":
+        resolve_result = resolve_duty_conflicts(db, schedule, strategy=conflict_strategy)
+        if not resolve_result["can_create"]:
+            return None, resolve_result
+    else:
+        resolve_result = {"conflicts": [], "resolved": [], "strategy": "skip", "can_create": True}
+
+    db_schedule = models.DutySchedule(**schedule.model_dump())
+    db.add(db_schedule)
+    db.commit()
+    db.refresh(db_schedule)
+    return db_schedule, resolve_result
+
+
+def update_duty_schedule_with_conflict_check(
+    db: Session,
+    schedule_id: int,
+    schedule: schemas.DutyScheduleUpdate,
+    conflict_strategy: str = "reject"
+):
+    from .escalation_engine import resolve_duty_conflicts, check_duty_conflicts
+
+    db_schedule = get_duty_schedule(db, schedule_id)
+    if not db_schedule:
+        return None, None
+
+    update_data = schedule.model_dump(exclude_unset=True)
+
+    check_user = update_data.get("user_name", db_schedule.user_name)
+    check_start = update_data.get("start_time", db_schedule.start_time)
+    check_end = update_data.get("end_time", db_schedule.end_time)
+
+    if conflict_strategy != "skip" and ("user_name" in update_data or "start_time" in update_data or "end_time" in update_data):
+        conflicts = check_duty_conflicts(
+            db, check_user, check_start, check_end, exclude_schedule_id=schedule_id
+        )
+        if conflicts:
+            temp_create = schemas.DutyScheduleCreate(
+                user_name=check_user,
+                user_email=update_data.get("user_email", db_schedule.user_email),
+                user_phone=update_data.get("user_phone", db_schedule.user_phone),
+                duty_type=update_data.get("duty_type", db_schedule.duty_type),
+                start_time=check_start,
+                end_time=check_end,
+                team=update_data.get("team", db_schedule.team),
+                description=update_data.get("description", db_schedule.description)
+            )
+            resolve_result = resolve_duty_conflicts(db, temp_create, strategy=conflict_strategy)
+            if not resolve_result["can_create"]:
+                return None, resolve_result
+
+    for key, value in update_data.items():
+        setattr(db_schedule, key, value)
+
+    db.commit()
+    db.refresh(db_schedule)
+    return db_schedule, {"conflicts": [], "resolved": [], "strategy": conflict_strategy, "can_create": True}
+

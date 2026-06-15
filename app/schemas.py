@@ -1,8 +1,9 @@
 from pydantic import BaseModel, Field
-from datetime import datetime
-from typing import Optional, List
+from datetime import datetime, timedelta
+from typing import Optional, List, Dict, Any
 
 from .models import DutyType, EscalationLevel, AlertStatus
+from .auth import Role
 
 
 class DutyScheduleBase(BaseModel):
@@ -153,3 +154,128 @@ class AlertRecordListResponse(BaseModel):
 
 class EscalationTriggerRequest(BaseModel):
     alert_id: str = Field(..., description="告警ID")
+
+
+class LoginRequest(BaseModel):
+    username: str = Field(..., min_length=1, max_length=100, description="用户名")
+    password: str = Field(..., min_length=1, max_length=100, description="密码")
+
+
+class TokenResponse(BaseModel):
+    access_token: str
+    token_type: str
+    expires_in: int
+    role: Role
+    username: str
+
+
+class CurrentUserResponse(BaseModel):
+    username: str
+    role: Role
+    email: str
+
+
+class DutyConflictItem(BaseModel):
+    id: int
+    start_time: datetime
+    end_time: datetime
+    duty_type: DutyType
+
+
+class DutyConflictResolveRequest(BaseModel):
+    strategy: str = Field("keep_newest", description="冲突解决策略: keep_newest/reject/keep_existing")
+
+
+class DutyConflictCheckResponse(BaseModel):
+    conflicts: List[DutyConflictItem]
+    has_conflict: bool
+
+
+class DutyConflictResolveResponse(BaseModel):
+    conflicts: List[DutyConflictItem]
+    resolved: List[Dict[str, Any]]
+    strategy: str
+    can_create: bool
+    message: Optional[str] = None
+
+
+class EscalationHistoryBase(BaseModel):
+    alert_record_id: int
+    from_level: EscalationLevel
+    to_level: EscalationLevel
+    trigger_type: str
+    reason: Optional[str] = None
+    wait_minutes: Optional[int] = None
+    actual_wait_seconds: Optional[int] = None
+    notified_user_name: Optional[str] = None
+    notified_user_email: Optional[str] = None
+    notified_user_phone: Optional[str] = None
+
+
+class EscalationHistory(EscalationHistoryBase):
+    id: int
+    triggered_at: datetime
+    created_at: datetime
+
+    class Config:
+        from_attributes = True
+
+
+class NotificationLogBase(BaseModel):
+    alert_record_id: int
+    channel: str
+    target: str
+    subject: Optional[str] = None
+    content: Optional[str] = None
+    status: str
+    error_message: Optional[str] = None
+    retry_count: int = 0
+
+
+class NotificationLog(NotificationLogBase):
+    id: int
+    sent_at: datetime
+
+    class Config:
+        from_attributes = True
+
+
+class NotificationResult(BaseModel):
+    success: bool
+    message: str
+    channel: str
+    timestamp: datetime
+
+
+class EscalationChainStatus(BaseModel):
+    alert_id: str
+    current_level: Optional[EscalationLevel]
+    next_level: Any
+    status: AlertStatus
+    escalation_count: int
+    actual_wait_seconds: int
+    wait_threshold_seconds: int
+    remaining_seconds: int
+    will_escalate_at: Optional[datetime] = None
+    current_rule: Optional[Dict[str, Any]] = None
+    next_rule: Optional[Dict[str, Any]] = None
+    history_count: int
+    histories: List[Dict[str, Any]]
+
+
+class EscalationProcessResponse(BaseModel):
+    success: bool
+    message: str
+    alert_id: str
+    from_level: Optional[EscalationLevel] = None
+    to_level: Optional[EscalationLevel] = None
+    escalation_count: Optional[int] = None
+    trigger_type: Optional[str] = None
+    notifications: Optional[List[NotificationResult]] = None
+
+
+class BatchEscalationResponse(BaseModel):
+    total_checked: int
+    total_escalated: int
+    escalations: List[EscalationProcessResponse]
+    checked_at: datetime

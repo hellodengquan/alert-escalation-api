@@ -1,4 +1,4 @@
-from sqlalchemy import Column, Integer, String, DateTime, ForeignKey, Text, Enum
+from sqlalchemy import Column, Integer, String, DateTime, ForeignKey, Text, Enum, Boolean
 from sqlalchemy.orm import relationship
 from sqlalchemy.sql import func
 from enum import Enum as PyEnum
@@ -89,3 +89,43 @@ class AlertRecord(Base):
     updated_at = Column(DateTime(timezone=True), onupdate=func.now())
 
     escalation_rule = relationship("EscalationRule", back_populates="alert_records")
+    escalation_histories = relationship("EscalationHistory", back_populates="alert_record")
+    notification_logs = relationship("NotificationLog", back_populates="alert_record")
+
+
+class EscalationHistory(Base):
+    __tablename__ = "escalation_histories"
+
+    id = Column(Integer, primary_key=True, index=True)
+    alert_record_id = Column(Integer, ForeignKey("alert_records.id"), nullable=False, index=True)
+    from_level = Column(Enum(EscalationLevel), nullable=False)
+    to_level = Column(Enum(EscalationLevel), nullable=False)
+    triggered_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    trigger_type = Column(String(50), nullable=False)
+    reason = Column(Text)
+    wait_minutes = Column(Integer)
+    actual_wait_seconds = Column(Integer)
+    notified_duty_schedule_id = Column(Integer, ForeignKey("duty_schedules.id"))
+    notified_user_name = Column(String(100))
+    notified_user_email = Column(String(200))
+    notified_user_phone = Column(String(50))
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+
+    alert_record = relationship("AlertRecord", back_populates="escalation_histories")
+
+
+class NotificationLog(Base):
+    __tablename__ = "notification_logs"
+
+    id = Column(Integer, primary_key=True, index=True)
+    alert_record_id = Column(Integer, ForeignKey("alert_records.id"), nullable=False, index=True)
+    channel = Column(String(50), nullable=False, index=True)
+    target = Column(String(500), nullable=False)
+    subject = Column(String(500))
+    content = Column(Text)
+    status = Column(String(50), nullable=False)
+    error_message = Column(Text)
+    retry_count = Column(Integer, default=0)
+    sent_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+    alert_record = relationship("AlertRecord", back_populates="notification_logs")

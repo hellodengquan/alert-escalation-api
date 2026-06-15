@@ -2,6 +2,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from .database import engine, Base
+from . import models
 from .routers import api_router
 
 Base.metadata.create_all(bind=engine)
