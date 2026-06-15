@@ -5,7 +5,42 @@ from typing import Optional, List, Dict, Any
 from .models import DutyType, EscalationLevel, AlertStatus, Role
 
 
+class TenantBase(BaseModel):
+    name: str = Field(..., min_length=1, max_length=100, description="租户名称")
+    slug: str = Field(..., min_length=1, max_length=50, description="租户标识(URL安全)")
+    description: Optional[str] = Field(None, description="描述")
+    settings: Optional[Dict[str, Any]] = Field(None, description="租户配置")
+    is_active: bool = Field(True, description="是否启用")
+
+
+class TenantCreate(TenantBase):
+    pass
+
+
+class TenantUpdate(BaseModel):
+    name: Optional[str] = Field(None, min_length=1, max_length=100)
+    slug: Optional[str] = Field(None, min_length=1, max_length=50)
+    description: Optional[str] = None
+    settings: Optional[Dict[str, Any]] = None
+    is_active: Optional[bool] = None
+
+
+class Tenant(TenantBase):
+    id: int
+    created_at: Optional[datetime] = None
+    updated_at: Optional[datetime] = None
+
+    class Config:
+        from_attributes = True
+
+
+class TenantListResponse(BaseModel):
+    total: int
+    items: List[Tenant]
+
+
 class DutyScheduleBase(BaseModel):
+    tenant_id: int = Field(..., description="租户ID")
     user_name: str = Field(..., min_length=1, max_length=100, description="值班人员姓名")
     user_email: str = Field(..., max_length=200, description="值班人员邮箱")
     user_phone: Optional[str] = Field(None, max_length=50, description="值班人员电话")
@@ -33,6 +68,7 @@ class DutyScheduleUpdate(BaseModel):
 
 class DutySchedule(DutyScheduleBase):
     id: int
+    tenant_id: int
     created_at: Optional[datetime] = None
     updated_at: Optional[datetime] = None
 
@@ -46,6 +82,7 @@ class DutyScheduleListResponse(BaseModel):
 
 
 class EscalationRuleBase(BaseModel):
+    tenant_id: int = Field(..., description="租户ID")
     name: str = Field(..., min_length=1, max_length=200, description="规则名称")
     description: Optional[str] = Field(None, description="规则描述")
     level: EscalationLevel = Field(EscalationLevel.L1, description="升级级别")
@@ -59,6 +96,7 @@ class EscalationRuleBase(BaseModel):
     timezone: Optional[str] = Field(None, max_length=50, description="时区，如 Asia/Shanghai")
     is_active: int = Field(1, description="是否启用 1-启用 0-禁用")
     priority: int = Field(0, description="优先级")
+    auto_resolve_timeout: Optional[int] = Field(None, description="自动解决超时时间(分钟)")
 
 
 class EscalationRuleCreate(EscalationRuleBase):
@@ -66,6 +104,7 @@ class EscalationRuleCreate(EscalationRuleBase):
 
 
 class EscalationRuleUpdate(BaseModel):
+    tenant_id: Optional[int] = None
     name: Optional[str] = Field(None, min_length=1, max_length=200)
     description: Optional[str] = None
     level: Optional[EscalationLevel] = None
@@ -79,10 +118,12 @@ class EscalationRuleUpdate(BaseModel):
     timezone: Optional[str] = Field(None, max_length=50)
     is_active: Optional[int] = None
     priority: Optional[int] = None
+    auto_resolve_timeout: Optional[int] = None
 
 
 class EscalationRule(EscalationRuleBase):
     id: int
+    tenant_id: int
     created_at: Optional[datetime] = None
     updated_at: Optional[datetime] = None
     duty_schedule: Optional[DutySchedule] = None
@@ -97,6 +138,7 @@ class EscalationRuleListResponse(BaseModel):
 
 
 class AlertRecordBase(BaseModel):
+    tenant_id: int = Field(..., description="租户ID")
     alert_id: str = Field(..., min_length=1, max_length=100, description="告警唯一标识")
     title: str = Field(..., min_length=1, max_length=500, description="告警标题")
     severity: str = Field(..., max_length=50, description="告警严重级别")
@@ -112,6 +154,7 @@ class AlertRecordCreate(AlertRecordBase):
 
 
 class AlertRecordUpdate(BaseModel):
+    tenant_id: Optional[int] = None
     title: Optional[str] = Field(None, min_length=1, max_length=500)
     severity: Optional[str] = Field(None, max_length=50)
     source: Optional[str] = Field(None, max_length=100)
@@ -124,6 +167,8 @@ class AlertRecordUpdate(BaseModel):
     resolved_by: Optional[str] = Field(None, max_length=100)
     escalation_count: Optional[int] = None
     last_escalated_at: Optional[datetime] = None
+    auto_resolve_at: Optional[datetime] = None
+    auto_resolved: Optional[bool] = None
     details: Optional[str] = None
 
 
@@ -137,6 +182,7 @@ class AlertRecordResolve(BaseModel):
 
 class AlertRecord(AlertRecordBase):
     id: int
+    tenant_id: int
     triggered_at: datetime
     acknowledged_at: Optional[datetime] = None
     acknowledged_by: Optional[str] = None
@@ -144,6 +190,8 @@ class AlertRecord(AlertRecordBase):
     resolved_by: Optional[str] = None
     escalation_count: int = 0
     last_escalated_at: Optional[datetime] = None
+    auto_resolve_at: Optional[datetime] = None
+    auto_resolved: bool = False
     created_at: Optional[datetime] = None
     updated_at: Optional[datetime] = None
     escalation_rule: Optional[EscalationRule] = None
@@ -304,3 +352,78 @@ class SystemInfoResponse(BaseModel):
     default_timezone: str
     notification_channels: List[NotificationChannelStatus]
     database_migration_head: Optional[str] = None
+
+
+class SLAMetric(BaseModel):
+    name: str
+    value: float
+    unit: str
+    target: Optional[float] = None
+    achieved: Optional[bool] = None
+
+
+class SLAAlertStats(BaseModel):
+    total: int
+    pending: int
+    acknowledged: int
+    escalated: int
+    resolved: int
+    closed: int
+    auto_resolved: int
+
+
+class SLAResponseTime(BaseModel):
+    avg_acknowledge_seconds: Optional[float] = None
+    avg_resolve_seconds: Optional[float] = None
+    median_acknowledge_seconds: Optional[float] = None
+    median_resolve_seconds: Optional[float] = None
+    p95_acknowledge_seconds: Optional[float] = None
+    p95_resolve_seconds: Optional[float] = None
+
+
+class SLAEscalationStats(BaseModel):
+    total_escalated: int
+    escalation_rate: float
+    avg_escalation_count: float
+    max_escalation_count: int
+
+
+class SLADashboardResponse(BaseModel):
+    period_start: datetime
+    period_end: datetime
+    tenant_id: Optional[int] = None
+    alert_stats: SLAAlertStats
+    response_time: SLAResponseTime
+    escalation_stats: SLAEscalationStats
+    sla_metrics: List[SLAMetric]
+    alerts_by_severity: Dict[str, int]
+    alerts_by_source: Dict[str, int]
+    top_escalated_rules: List[Dict[str, Any]]
+
+
+class ConfigReloadResponse(BaseModel):
+    success: bool
+    message: str
+    reloaded_at: datetime
+    changes: List[Dict[str, Any]]
+
+
+class AutoResolveResponse(BaseModel):
+    success: bool
+    message: str
+    total_checked: int
+    auto_resolved_count: int
+    auto_downgraded_count: int
+    resolved_alerts: List[Dict[str, Any]]
+    downgraded_alerts: List[Dict[str, Any]]
+
+
+class DeEscalationHistory(BaseModel):
+    id: int
+    alert_record_id: int
+    from_level: EscalationLevel
+    to_level: EscalationLevel
+    triggered_at: datetime
+    trigger_type: str
+    reason: Optional[str] = None
+    created_at: datetime

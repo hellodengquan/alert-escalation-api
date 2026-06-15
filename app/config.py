@@ -1,5 +1,8 @@
 from pydantic_settings import BaseSettings, SettingsConfigDict
-from typing import Optional
+from typing import Optional, Dict, Any, List
+from datetime import datetime
+import json
+import os
 
 
 class Settings(BaseSettings):
@@ -45,5 +48,63 @@ class Settings(BaseSettings):
 
     alembic_config: str = "alembic.ini"
 
+    config_file_path: str = "config.override.json"
+
+    def get_config_dict(self) -> Dict[str, Any]:
+        return self.model_dump()
+
+    def reload(self) -> List[Dict[str, Any]]:
+        changes = []
+        if not os.path.exists(self.config_file_path):
+            return changes
+
+        try:
+            with open(self.config_file_path, 'r', encoding='utf-8') as f:
+                override_config = json.load(f)
+
+            current_config = self.get_config_dict()
+
+            for key, new_value in override_config.items():
+                if hasattr(self, key) and key in current_config:
+                    old_value = current_config[key]
+                    if old_value != new_value:
+                        setattr(self, key, new_value)
+                        changes.append({
+                            "key": key,
+                            "old_value": old_value,
+                            "new_value": new_value,
+                            "changed_at": datetime.now().isoformat()
+                        })
+        except Exception:
+            pass
+
+        return changes
+
+    def save_override(self, key: str, value: Any) -> bool:
+        config_data = {}
+        if os.path.exists(self.config_file_path):
+            try:
+                with open(self.config_file_path, 'r', encoding='utf-8') as f:
+                    config_data = json.load(f)
+            except Exception:
+                config_data = {}
+
+        config_data[key] = value
+
+        try:
+            with open(self.config_file_path, 'w', encoding='utf-8') as f:
+                json.dump(config_data, f, indent=2, ensure_ascii=False)
+            return True
+        except Exception:
+            return False
+
 
 settings = Settings()
+
+
+def reload_config() -> List[Dict[str, Any]]:
+    return settings.reload()
+
+
+def update_config(key: str, value: Any) -> bool:
+    return settings.save_override(key, value)

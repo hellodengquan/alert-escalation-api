@@ -1,21 +1,35 @@
 from fastapi import FastAPI, Depends
 from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy.orm import Session
 
-from .database import engine, Base
+from .database import engine, Base, SessionLocal
 from . import models
 from . import auth
 from .routers import api_router
+from .routers import tenants, sla, auto_resolve, config as config_router
 from .config import settings
 from .migrations import check_migration_status, init_database_with_migrations
 from .notifications import notification_service, verify_webhook_signature
 from . import schemas
+from .tenant import get_or_create_default_tenant
 
 init_database_with_migrations()
 
+
+def init_default_tenant():
+    db = SessionLocal()
+    try:
+        get_or_create_default_tenant(db)
+    finally:
+        db.close()
+
+
+init_default_tenant()
+
 app = FastAPI(
     title="告警升级 API",
-    description="超时告警无人响应时的升级通知系统 - 值班排班管理、升级规则配置、告警触发记录",
-    version="1.1.0",
+    description="超时告警无人响应时的升级通知系统 - 值班排班管理、升级规则配置、告警触发记录、多租户隔离、SLA监控",
+    version="1.2.0",
     docs_url="/docs",
     redoc_url="/redoc"
 )
@@ -29,6 +43,10 @@ app.add_middleware(
 )
 
 app.include_router(api_router)
+app.include_router(tenants.router)
+app.include_router(sla.router)
+app.include_router(auto_resolve.router)
+app.include_router(config_router.router)
 
 
 @app.get("/health", tags=["系统"])

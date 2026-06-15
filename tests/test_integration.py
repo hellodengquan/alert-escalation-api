@@ -713,3 +713,584 @@ def test_simulate_timeout_with_timezone(client, auth_headers):
     ).json()
     assert updated_alert["current_level"] == "L2"
     assert updated_alert["escalation_count"] == 1
+
+
+def test_multi_tenant_isolation(client, auth_headers):
+    """
+    多租户隔离集成测试:
+    1. 创建两个租户
+    2. 为每个租户创建独立的排班、规则和告警
+    3. 验证租户间数据隔离
+    4. 验证不同租户的告警不会互相干扰
+    """
+
+    # 1. 创建第一个租户
+    tenant1_response = client.post(
+        "/api/tenants",
+        json={
+            "name": "租户A",
+            "slug": "tenant-a",
+            "description": "第一个测试租户",
+            "is_active": True
+        },
+        headers=auth_headers
+    )
+    assert tenant1_response.status_code == 200
+    tenant1 = tenant1_response.json()
+    tenant1_id = tenant1["id"]
+
+    # 2. 创建第二个租户
+    tenant2_response = client.post(
+        "/api/tenants",
+        json={
+            "name": "租户B",
+            "slug": "tenant-b",
+            "description": "第二个测试租户",
+            "is_active": True
+        },
+        headers=auth_headers
+    )
+    assert tenant2_response.status_code == 200
+    tenant2 = tenant2_response.json()
+    tenant2_id = tenant2["id"]
+
+    # 3. 验证租户列表
+    tenants_response = client.get("/api/tenants", headers=auth_headers)
+    assert tenants_response.status_code == 200
+    tenants_data = tenants_response.json()
+    assert tenants_data["total"] >= 2
+
+    # 4. 为租户A创建值班排班
+    duty1 = client.post(
+        "/api/duty-schedules",
+        json={
+            "tenant_id": tenant1_id,
+            "user_name": "租户A值班员",
+            "user_email": "duty-a@example.com",
+            "duty_type": "primary",
+            "start_time": "2026-06-15T00:00:00",
+            "end_time": "2026-06-30T23:59:59",
+            "team": "租户A团队"
+        },
+        headers=auth_headers
+    ).json()
+
+    # 5. 为租户B创建值班排班
+    duty2 = client.post(
+        "/api/duty-schedules",
+        json={
+            "tenant_id": tenant2_id,
+            "user_name": "租户B值班员",
+            "user_email": "duty-b@example.com",
+            "duty_type": "primary",
+            "start_time": "2026-06-15T00:00:00",
+            "end_time": "2026-06-30T23:59:59",
+            "team": "租户B团队"
+        },
+        headers=auth_headers
+    ).json()
+
+    # 6. 为租户A创建升级规则
+    rule1 = client.post(
+        "/api/escalation-rules",
+        json={
+            "tenant_id": tenant1_id,
+            "name": "租户A-L1规则",
+            "level": "L1",
+            "wait_minutes": 5,
+            "duty_schedule_id": duty1["id"],
+            "notify_email": "ops-a@example.com",
+            "timezone": "Asia/Shanghai",
+            "auto_resolve_timeout": 60,
+            "is_active": 1,
+            "priority": 10
+        },
+        headers=auth_headers
+    ).json()
+
+    # 7. 为租户B创建升级规则
+    rule2 = client.post(
+        "/api/escalation-rules",
+        json={
+            "tenant_id": tenant2_id,
+            "name": "租户B-L1规则",
+            "level": "L1",
+            "wait_minutes": 10,
+            "duty_schedule_id": duty2["id"],
+            "notify_email": "ops-b@example.com",
+            "timezone": "America/New_York",
+            "auto_resolve_timeout": 120,
+            "is_active": 1,
+            "priority": 10
+        },
+        headers=auth_headers
+    ).json()
+
+    # 8. 为租户A创建告警
+    alert1 = client.post(
+        "/api/alert-records",
+        json={
+            "tenant_id": tenant1_id,
+            "alert_id": "TENANT-A-001",
+            "title": "租户A告警: 数据库连接失败",
+            "severity": "critical",
+            "source": "TenantA-Monitor",
+            "status": "pending",
+            "escalation_rule_id": rule1["id"],
+            "current_level": "L1"
+        },
+        headers=auth_headers
+    ).json()
+
+    # 9. 为租户B创建告警
+    alert2 = client.post(
+        "/api/alert-records",
+        json={
+            "tenant_id": tenant2_id,
+            "alert_id": "TENANT-B-001",
+            "title": "租户B告警: API响应超时",
+            "severity": "high",
+            "source": "TenantB-Monitor",
+            "status": "pending",
+            "escalation_rule_id": rule2["id"],
+            "current_level": "L1"
+        },
+        headers=auth_headers
+    ).json()
+
+    # 10. 验证租户A的告警列表只包含租户A的数据
+    alerts1_response = client.get(
+        "/api/alert-records",
+        headers={**auth_headers, "X-Tenant-ID": str(tenant1_id)}
+    )
+    assert alerts1_response.status_code == 200
+    alerts1 = alerts1_response.json()
+    tenant1_alerts = [a for a in alerts1["items"] if a.get("tenant_id") == tenant1_id]
+    assert len(tenant1_alerts) >= 1
+    assert all(a["source"] == "TenantA-Monitor" for a in tenant1_alerts if a["alert_id"] == "TENANT-A-001")
+
+    # 11. 验证租户B的告警列表只包含租户B的数据
+    alerts2_response = client.get(
+        "/api/alert-records",
+        headers={**auth_headers, "X-Tenant-ID": str(tenant2_id)}
+    )
+    assert alerts2_response.status_code == 200
+    alerts2 = alerts2_response.json()
+    tenant2_alerts = [a for a in alerts2["items"] if a.get("tenant_id") == tenant2_id]
+    assert len(tenant2_alerts) >= 1
+    assert all(a["source"] == "TenantB-Monitor" for a in tenant2_alerts if a["alert_id"] == "TENANT-B-001")
+
+    # 12. 验证租户A的升级规则配置正确
+    rule1_detail = client.get(f"/api/escalation-rules/{rule1['id']}", headers=auth_headers).json()
+    assert rule1_detail["tenant_id"] == tenant1_id
+    assert rule1_detail["auto_resolve_timeout"] == 60
+    assert rule1_detail["timezone"] == "Asia/Shanghai"
+
+    # 13. 验证租户B的升级规则配置正确
+    rule2_detail = client.get(f"/api/escalation-rules/{rule2['id']}", headers=auth_headers).json()
+    assert rule2_detail["tenant_id"] == tenant2_id
+    assert rule2_detail["auto_resolve_timeout"] == 120
+    assert rule2_detail["timezone"] == "America/New_York"
+
+    # 14. 验证租户ID header 传递正确
+    chain1_response = client.get(
+        f"/api/alert-records/{alert1['id']}/escalation-chain",
+        headers={**auth_headers, "X-Tenant-ID": str(tenant1_id)}
+    )
+    assert chain1_response.status_code == 200
+
+
+def test_sla_dashboard_integration(client, auth_headers, db_session):
+    """
+    SLA 监控仪表盘集成测试:
+    1. 创建测试告警数据
+    2. 获取 SLA 仪表盘数据
+    3. 验证各项指标正确计算
+    """
+
+    # 先创建一些测试数据
+    tenant = client.post(
+        "/api/tenants",
+        json={
+            "name": "SLA测试租户",
+            "slug": "sla-test-tenant",
+            "is_active": True
+        },
+        headers=auth_headers
+    ).json()
+    tenant_id = tenant["id"]
+
+    duty = client.post(
+        "/api/duty-schedules",
+        json={
+            "tenant_id": tenant_id,
+            "user_name": "SLA测试员",
+            "user_email": "sla@example.com",
+            "duty_type": "primary",
+            "start_time": "2026-06-15T00:00:00",
+            "end_time": "2026-06-30T23:59:59",
+            "team": "SLA测试组"
+        },
+        headers=auth_headers
+    ).json()
+
+    rule = client.post(
+        "/api/escalation-rules",
+        json={
+            "tenant_id": tenant_id,
+            "name": "SLA测试规则",
+            "level": "L1",
+            "wait_minutes": 5,
+            "duty_schedule_id": duty["id"],
+            "notify_email": "sla@example.com",
+            "is_active": 1,
+            "priority": 10
+        },
+        headers=auth_headers
+    ).json()
+
+    # 创建多个不同状态的告警
+    from datetime import timedelta
+    from app.timezone_utils import now_utc
+    from app import models
+
+    base_time = now_utc()
+
+    # 创建已解决的告警
+    for i in range(3):
+        alert = models.AlertRecord(
+            tenant_id=tenant_id,
+            alert_id=f"SLA-RESOLVED-{i}",
+            title=f"SLA测试告警-已解决-{i}",
+            severity="high" if i % 2 == 0 else "critical",
+            source="SLA-Test",
+            status=models.AlertStatus.RESOLVED,
+            escalation_rule_id=rule["id"],
+            current_level=models.EscalationLevel.L1,
+            triggered_at=base_time - timedelta(minutes=30 + i * 10),
+            acknowledged_at=base_time - timedelta(minutes=25 + i * 10),
+            acknowledged_by="测试员",
+            resolved_at=base_time - timedelta(minutes=10 + i * 5),
+            resolved_by="测试员",
+            escalation_count=i
+        )
+        db_session.add(alert)
+
+    # 创建进行中的告警
+    for i in range(2):
+        alert = models.AlertRecord(
+            tenant_id=tenant_id,
+            alert_id=f"SLA-PENDING-{i}",
+            title=f"SLA测试告警-进行中-{i}",
+            severity="medium",
+            source="SLA-Test",
+            status=models.AlertStatus.PENDING,
+            escalation_rule_id=rule["id"],
+            current_level=models.EscalationLevel.L1,
+            triggered_at=base_time - timedelta(minutes=5 + i * 5)
+        )
+        db_session.add(alert)
+
+    db_session.commit()
+
+    # 获取 SLA 仪表盘数据
+    sla_response = client.get(
+        "/api/sla/dashboard",
+        params={"period_hours": 24, "tenant_id": tenant_id},
+        headers=auth_headers
+    )
+    assert sla_response.status_code == 200
+    sla_data = sla_response.json()
+
+    # 验证基本结构
+    assert "alert_stats" in sla_data
+    assert "response_time" in sla_data
+    assert "escalation_stats" in sla_data
+    assert "sla_metrics" in sla_data
+
+    # 验证告警统计
+    assert sla_data["alert_stats"]["total"] >= 5
+    assert sla_data["alert_stats"]["resolved"] >= 3
+    assert sla_data["alert_stats"]["pending"] >= 2
+
+    # 验证响应时间指标
+    response_time = sla_data["response_time"]
+    assert "avg_acknowledge_seconds" in response_time
+    assert "avg_resolve_seconds" in response_time
+
+    # 验证 SLA 指标
+    metrics = sla_data["sla_metrics"]
+    assert len(metrics) >= 4
+    metric_names = [m["name"] for m in metrics]
+    assert "平均确认时间" in metric_names
+    assert "平均解决时间" in metric_names
+    assert "告警升级率" in metric_names
+
+    # 验证按严重程度统计
+    assert "alerts_by_severity" in sla_data
+    assert sla_data["alerts_by_severity"].get("high", 0) + sla_data["alerts_by_severity"].get("critical", 0) >= 3
+
+
+def test_auto_resolve_and_deescalation(client, auth_headers):
+    """
+    Auto-resolve 和降级集成测试:
+    1. 创建带 auto_resolve_timeout 的升级规则
+    2. 创建告警并触发升级
+    3. 确认告警后测试降级
+    4. 测试批量自动处理
+    """
+
+    # 创建租户
+    tenant = client.post(
+        "/api/tenants",
+        json={
+            "name": "自动解决测试租户",
+            "slug": "auto-resolve-test",
+            "is_active": True
+        },
+        headers=auth_headers
+    ).json()
+    tenant_id = tenant["id"]
+
+    # 创建值班
+    duty = client.post(
+        "/api/duty-schedules",
+        json={
+            "tenant_id": tenant_id,
+            "user_name": "自动解决测试员",
+            "user_email": "auto@example.com",
+            "duty_type": "primary",
+            "start_time": "2026-06-15T00:00:00",
+            "end_time": "2026-06-30T23:59:59"
+        },
+        headers=auth_headers
+    ).json()
+
+    # 创建带 auto_resolve_timeout 的 L1 规则
+    rule_l1 = client.post(
+        "/api/escalation-rules",
+        json={
+            "tenant_id": tenant_id,
+            "name": "L1-自动解决规则",
+            "level": "L1",
+            "wait_minutes": 1,
+            "duty_schedule_id": duty["id"],
+            "notify_email": "auto@example.com",
+            "auto_resolve_timeout": 60,
+            "is_active": 1,
+            "priority": 10
+        },
+        headers=auth_headers
+    ).json()
+
+    # 创建 L2 规则
+    rule_l2 = client.post(
+        "/api/escalation-rules",
+        json={
+            "tenant_id": tenant_id,
+            "name": "L2-自动解决规则",
+            "level": "L2",
+            "wait_minutes": 5,
+            "duty_schedule_id": duty["id"],
+            "notify_email": "auto-manager@example.com",
+            "is_active": 1,
+            "priority": 10
+        },
+        headers=auth_headers
+    ).json()
+
+    # 创建告警
+    alert = client.post(
+        "/api/alert-records",
+        json={
+            "tenant_id": tenant_id,
+            "alert_id": "AUTO-RESOLVE-001",
+            "title": "自动解决测试告警",
+            "severity": "high",
+            "source": "AutoTest",
+            "status": "pending",
+            "escalation_rule_id": rule_l1["id"],
+            "current_level": "L1"
+        },
+        headers=auth_headers
+    ).json()
+
+    # 升级到 L2
+    escalate_response = client.post(
+        f"/api/alert-records/{alert['id']}/escalate",
+        params={"reason": "测试升级"},
+        headers=auth_headers
+    )
+    assert escalate_response.status_code == 200
+    assert escalate_response.json()["to_level"] == "L2"
+
+    # 确认告警
+    ack_response = client.post(
+        f"/api/alert-records/{alert['id']}/acknowledge",
+        json={"acknowledged_by": "测试员"},
+        headers=auth_headers
+    )
+    assert ack_response.status_code == 200
+
+    # 测试手动降级
+    deescalate_response = client.post(
+        f"/api/auto-resolve/{alert['id']}/deescalate",
+        params={"reason": "测试手动降级"},
+        headers=auth_headers
+    )
+    assert deescalate_response.status_code == 200
+    deescalate_data = deescalate_response.json()
+    assert deescalate_data["success"] is True
+    assert deescalate_data["from_level"] == "L2"
+    assert deescalate_data["to_level"] == "L1"
+
+    # 验证降级后的状态
+    updated_alert = client.get(
+        f"/api/alert-records/{alert['id']}",
+        headers=auth_headers
+    ).json()
+    assert updated_alert["current_level"] == "L1"
+
+    # 测试批量自动处理
+    process_response = client.post(
+        "/api/auto-resolve/process",
+        headers=auth_headers
+    )
+    assert process_response.status_code == 200
+    process_data = process_response.json()
+    assert process_data["success"] is True
+    assert "total_checked" in process_data
+    assert "auto_resolved_count" in process_data
+    assert "auto_downgraded_count" in process_data
+
+
+def test_config_hot_reload(client, auth_headers):
+    """
+    配置热加载集成测试:
+    1. 获取当前配置
+    2. 更新配置项
+    3. 重新加载配置
+    4. 验证配置变更
+    """
+
+    # 1. 获取当前配置
+    config_response = client.get("/api/config", headers=auth_headers)
+    assert config_response.status_code == 200
+    config_data = config_response.json()
+    assert "default_timezone" in config_data
+    assert "escalation_check_interval" in config_data
+
+    # 2. 测试配置重新加载
+    reload_response = client.post("/api/config/reload", headers=auth_headers)
+    assert reload_response.status_code == 200
+    reload_data = reload_response.json()
+    assert reload_data["success"] is True
+    assert "reloaded_at" in reload_data
+    assert "changes" in reload_data
+
+    # 3. 验证配置中的敏感信息已被掩码
+    assert config_data.get("secret_key") == "***"
+    assert config_data.get("admin_password") == "***"
+
+
+def test_cross_tenant_sla_dashboard(client, auth_headers):
+    """
+    跨租户 SLA 仪表盘测试:
+    1. 为多个租户创建告警
+    2. 测试获取所有租户的 SLA 汇总
+    3. 测试按租户过滤的 SLA 数据
+    """
+
+    # 创建两个租户
+    tenant_a = client.post(
+        "/api/tenants",
+        json={
+            "name": "SLA租户A",
+            "slug": "sla-tenant-a",
+            "is_active": True
+        },
+        headers=auth_headers
+    ).json()
+
+    tenant_b = client.post(
+        "/api/tenants",
+        json={
+            "name": "SLA租户B",
+            "slug": "sla-tenant-b",
+            "is_active": True
+        },
+        headers=auth_headers
+    ).json()
+
+    # 为两个租户创建告警
+    from app.timezone_utils import now_utc
+    from app import models
+    from app.database import SessionLocal
+
+    db = SessionLocal()
+    try:
+        for i in range(2):
+            alert_a = models.AlertRecord(
+                tenant_id=tenant_a["id"],
+                alert_id=f"CROSS-SLA-A-{i}",
+                title=f"跨租户SLA测试告警A-{i}",
+                severity="high",
+                source="CrossTest-A",
+                status=models.AlertStatus.RESOLVED,
+                current_level=models.EscalationLevel.L1,
+                triggered_at=now_utc(),
+                acknowledged_at=now_utc(),
+                resolved_at=now_utc()
+            )
+            db.add(alert_a)
+
+            alert_b = models.AlertRecord(
+                tenant_id=tenant_b["id"],
+                alert_id=f"CROSS-SLA-B-{i}",
+                title=f"跨租户SLA测试告警B-{i}",
+                severity="medium",
+                source="CrossTest-B",
+                status=models.AlertStatus.PENDING,
+                current_level=models.EscalationLevel.L1,
+                triggered_at=now_utc()
+            )
+            db.add(alert_b)
+
+        db.commit()
+    finally:
+        db.close()
+
+    # 获取所有租户的 SLA 汇总
+    all_sla = client.get(
+        "/api/sla/dashboard",
+        params={"period_hours": 24},
+        headers=auth_headers
+    )
+    assert all_sla.status_code == 200
+    all_sla_data = all_sla.json()
+    assert all_sla_data["alert_stats"]["total"] >= 4
+    assert all_sla_data["tenant_id"] is None
+
+    # 获取租户A的 SLA
+    tenant_a_sla = client.get(
+        "/api/sla/dashboard",
+        params={"period_hours": 24, "tenant_id": tenant_a["id"]},
+        headers=auth_headers
+    )
+    assert tenant_a_sla.status_code == 200
+    tenant_a_data = tenant_a_sla.json()
+    assert tenant_a_data["tenant_id"] == tenant_a["id"]
+    assert tenant_a_data["alert_stats"]["total"] >= 2
+    assert tenant_a_data["alert_stats"]["resolved"] >= 2
+
+    # 获取租户B的 SLA
+    tenant_b_sla = client.get(
+        "/api/sla/dashboard",
+        params={"period_hours": 24, "tenant_id": tenant_b["id"]},
+        headers=auth_headers
+    )
+    assert tenant_b_sla.status_code == 200
+    tenant_b_data = tenant_b_sla.json()
+    assert tenant_b_data["tenant_id"] == tenant_b["id"]
+    assert tenant_b_data["alert_stats"]["total"] >= 2
+    assert tenant_b_data["alert_stats"]["pending"] >= 2

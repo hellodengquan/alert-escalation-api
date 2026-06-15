@@ -514,3 +514,202 @@ def resolve_duty_conflicts(
         "strategy": strategy,
         "can_create": True
     }
+
+
+class AutoResolveEngine(EscalationEngine):
+    def __init__(self, db: Session):
+        super().__init__(db)
+
+    def _get_previous_level(self, current_level: models.EscalationLevel) -> models.EscalationLevel:
+        try:
+            current_idx = self.level_order.index(current_level)
+            if current_idx > 0:
+                return self.level_order[current_idx - 1]
+            return self.level_order[0]
+        except ValueError:
+            return self.level_order[0]
+
+    def _should_auto_resolve(
+        self,
+        alert: models.AlertRecord,
+        now: Optional[datetime] = None
+    ) -> Tuple[bool, Optional[int]]:
+        if now is None:
+            now = now_utc()
+
+        if alert.status in [models.AlertStatus.RESOLVED, models.AlertStatus.CLOSED]:
+            return False, None
+
+        rule = crud.get_escalation_rule(self.db, alert.escalation_rule_id) if alert.escalation_rule_id else None
+        if rule is None or not rule.auto_resolve_timeout:
+            return False, None
+
+        base_time = alert.last_escalated_at or alert.triggered_at
+        if base_time is None:
+            return False, None
+
+        elapsed_seconds = (to_utc(now) - to_utc(base_time)).total_seconds()
+        timeout_seconds = rule.auto_resolve_timeout * 60
+
+        return elapsed_seconds >= timeout_seconds, rule.auto_resolve_timeout
+
+    def _should_downgrade(
+        self,
+        alert: models.AlertRecord,
+        now: Optional[datetime] = None
+    ) -> Tuple[bool, Optional[models.EscalationLevel]]:
+        if now is None:
+            now = now_utc()
+
+        if alert.status != models.AlertStatus.ACKNOWLEDGED:
+            return False, None
+
+        if alert.current_level == models.EscalationLevel.L1:
+            return False, None
+
+        if alert.acknowledged_at is None:
+            return False, None
+
+        ack_elapsed = (to_utc(now) - to_utc(alert.acknowledged_at)).total_seconds()
+        if ack_elapsed < 300:
+            return False, None
+
+        previous_level = self._get_previous_level(alert.current_level)
+        return True, previous_level
+
+    def deescalate(
+        self,
+        alert: models.AlertRecord,
+        trigger_type: str = "auto",
+        reason: Optional[str] = None,
+        now: Optional[datetime] = None
+    ) -> Dict[str, Any]:
+        if now is None:
+            now = now_utc()
+
+        current_level = alert.current_level or models.EscalationLevel.L1
+        previous_level = self._get_previous_level(current_level)
+
+        if current_level == previous_level:
+            return {
+                "success": False,
+                "message": "已达最低级别，无法降级",
+                "alert_id": alert.alert_id,
+                "current_level": current_level
+            }
+
+        alert.current_level = previous_level
+        alert.updated_at = now
+
+        history = self._create_escalation_history(
+            alert,
+            from_level=current_level,
+            to_level=previous_level,
+            trigger_type=trigger_type,
+            actual_wait_seconds=0,
+            wait_minutes=None,
+            reason=reason or "告警已确认，自动降级"
+        )
+
+        self.db.commit()
+        self.db.refresh(alert)
+
+        logger.info(f"告警 {alert.alert_id} 已从 {current_level} 降级到 {previous_level}")
+
+        return {
+            "success": True,
+            "message": f"已从 {current_level} 降级到 {previous_level}",
+            "alert_id": alert.alert_id,
+            "from_level": current_level,
+            "to_level": previous_level,
+            "trigger_type": trigger_type
+        }
+
+    def auto_resolve(
+        self,
+        alert: models.AlertRecord,
+        trigger_type: str = "auto",
+        reason: Optional[str] = None,
+        now: Optional[datetime] = None
+    ) -> Dict[str, Any]:
+        if now is None:
+            now = now_utc()
+
+        if alert.status in [models.AlertStatus.RESOLVED, models.AlertStatus.CLOSED]:
+            return {
+                "success": False,
+                "message": "告警已解决或已关闭",
+                "alert_id": alert.alert_id,
+                "status": alert.status
+            }
+
+        alert.status = models.AlertStatus.RESOLVED
+        alert.resolved_at = now
+        alert.resolved_by = "auto-resolve"
+        alert.auto_resolved = True
+        alert.updated_at = now
+
+        self._create_escalation_history(
+            alert,
+            from_level=alert.current_level or models.EscalationLevel.L1,
+            to_level=alert.current_level or models.EscalationLevel.L1,
+            trigger_type="auto_resolve",
+            actual_wait_seconds=0,
+            wait_minutes=None,
+            reason=reason or "超时自动解决"
+        )
+
+        self.db.commit()
+        self.db.refresh(alert)
+
+        notification_service.notify_alert_resolved(alert, "auto-resolve")
+
+        logger.info(f"告警 {alert.alert_id} 已自动解决")
+
+        return {
+            "success": True,
+            "message": "告警已自动解决",
+            "alert_id": alert.alert_id,
+            "status": alert.status,
+            "resolved_at": alert.resolved_at,
+            "auto_resolved": True
+        }
+
+    def check_and_process_all(
+        self,
+        now: Optional[datetime] = None
+    ) -> Dict[str, Any]:
+        if now is None:
+            now = now_utc()
+
+        active_alerts = self.db.query(models.AlertRecord).filter(
+            models.AlertRecord.status.notin_([models.AlertStatus.RESOLVED, models.AlertStatus.CLOSED])
+        ).all()
+
+        resolved_alerts = []
+        downgraded_alerts = []
+
+        for alert in active_alerts:
+            should_resolve, _ = self._should_auto_resolve(alert, now)
+            if should_resolve:
+                result = self.auto_resolve(alert, "auto", "超时自动解决", now)
+                if result["success"]:
+                    resolved_alerts.append(result)
+                continue
+
+            should_downgrade, _ = self._should_downgrade(alert, now)
+            if should_downgrade:
+                result = self.deescalate(alert, "auto", "告警已确认，自动降级", now)
+                if result["success"]:
+                    downgraded_alerts.append(result)
+
+        return {
+            "success": True,
+            "message": f"自动处理完成: 自动解决 {len(resolved_alerts)} 个, 自动降级 {len(downgraded_alerts)} 个",
+            "total_checked": len(active_alerts),
+            "auto_resolved_count": len(resolved_alerts),
+            "auto_downgraded_count": len(downgraded_alerts),
+            "resolved_alerts": resolved_alerts,
+            "downgraded_alerts": downgraded_alerts,
+            "processed_at": now
+        }
