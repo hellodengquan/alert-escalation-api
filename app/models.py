@@ -1,0 +1,91 @@
+from sqlalchemy import Column, Integer, String, DateTime, ForeignKey, Text, Enum
+from sqlalchemy.orm import relationship
+from sqlalchemy.sql import func
+from enum import Enum as PyEnum
+
+from .database import Base
+
+
+class DutyType(str, PyEnum):
+    PRIMARY = "primary"
+    SECONDARY = "secondary"
+    ON_CALL = "on_call"
+
+
+class EscalationLevel(str, PyEnum):
+    L1 = "L1"
+    L2 = "L2"
+    L3 = "L3"
+    MANAGER = "MANAGER"
+
+
+class AlertStatus(str, PyEnum):
+    PENDING = "pending"
+    ACKNOWLEDGED = "acknowledged"
+    ESCALATED = "escalated"
+    RESOLVED = "resolved"
+    CLOSED = "closed"
+
+
+class DutySchedule(Base):
+    __tablename__ = "duty_schedules"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_name = Column(String(100), nullable=False, index=True)
+    user_email = Column(String(200), nullable=False)
+    user_phone = Column(String(50))
+    duty_type = Column(Enum(DutyType), nullable=False, default=DutyType.PRIMARY)
+    start_time = Column(DateTime, nullable=False, index=True)
+    end_time = Column(DateTime, nullable=False, index=True)
+    team = Column(String(100), index=True)
+    description = Column(Text)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    updated_at = Column(DateTime(timezone=True), onupdate=func.now())
+
+    escalation_rules = relationship("EscalationRule", back_populates="duty_schedule")
+
+
+class EscalationRule(Base):
+    __tablename__ = "escalation_rules"
+
+    id = Column(Integer, primary_key=True, index=True)
+    name = Column(String(200), nullable=False, index=True)
+    description = Column(Text)
+    level = Column(Enum(EscalationLevel), nullable=False, default=EscalationLevel.L1)
+    wait_minutes = Column(Integer, nullable=False, default=15)
+    duty_schedule_id = Column(Integer, ForeignKey("duty_schedules.id"))
+    notify_email = Column(String(200))
+    notify_phone = Column(String(50))
+    notify_webhook = Column(String(500))
+    is_active = Column(Integer, default=1)
+    priority = Column(Integer, default=0)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    updated_at = Column(DateTime(timezone=True), onupdate=func.now())
+
+    duty_schedule = relationship("DutySchedule", back_populates="escalation_rules")
+    alert_records = relationship("AlertRecord", back_populates="escalation_rule")
+
+
+class AlertRecord(Base):
+    __tablename__ = "alert_records"
+
+    id = Column(Integer, primary_key=True, index=True)
+    alert_id = Column(String(100), unique=True, nullable=False, index=True)
+    title = Column(String(500), nullable=False)
+    severity = Column(String(50), nullable=False, index=True)
+    source = Column(String(100))
+    status = Column(Enum(AlertStatus), nullable=False, default=AlertStatus.PENDING, index=True)
+    triggered_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    acknowledged_at = Column(DateTime(timezone=True))
+    acknowledged_by = Column(String(100))
+    resolved_at = Column(DateTime(timezone=True))
+    resolved_by = Column(String(100))
+    escalation_rule_id = Column(Integer, ForeignKey("escalation_rules.id"))
+    current_level = Column(Enum(EscalationLevel), default=EscalationLevel.L1)
+    escalation_count = Column(Integer, default=0)
+    last_escalated_at = Column(DateTime(timezone=True))
+    details = Column(Text)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    updated_at = Column(DateTime(timezone=True), onupdate=func.now())
+
+    escalation_rule = relationship("EscalationRule", back_populates="alert_records")
