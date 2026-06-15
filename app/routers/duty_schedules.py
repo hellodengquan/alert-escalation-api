@@ -23,22 +23,11 @@ def create_schedule(
         db=db, schedule=schedule, conflict_strategy=conflict_strategy
     )
     if db_schedule is None:
-        conflicts_data = []
-        for c in resolve_result.get("conflicts", []):
-            if hasattr(c, "id"):
-                conflicts_data.append({
-                    "id": c.id,
-                    "start_time": c.start_time.isoformat() if c.start_time else None,
-                    "end_time": c.end_time.isoformat() if c.end_time else None,
-                    "duty_type": c.duty_type.value if hasattr(c.duty_type, "value") else str(c.duty_type)
-                })
-            else:
-                conflicts_data.append(c)
         raise HTTPException(
             status_code=409,
             detail={
                 "message": resolve_result.get("message", "存在排班冲突"),
-                "conflicts": conflicts_data,
+                "conflicts": resolve_result.get("conflicts", []),
                 "strategy": conflict_strategy
             }
         )
@@ -155,22 +144,11 @@ def update_schedule(
     if db_schedule is None and resolve_result is None:
         raise HTTPException(status_code=404, detail="值班排班不存在")
     if db_schedule is None:
-        conflicts_data = []
-        for c in resolve_result.get("conflicts", []):
-            if hasattr(c, "id"):
-                conflicts_data.append({
-                    "id": c.id,
-                    "start_time": c.start_time.isoformat() if c.start_time else None,
-                    "end_time": c.end_time.isoformat() if c.end_time else None,
-                    "duty_type": c.duty_type.value if hasattr(c.duty_type, "value") else str(c.duty_type)
-                })
-            else:
-                conflicts_data.append(c)
         raise HTTPException(
             status_code=409,
             detail={
                 "message": resolve_result.get("message", "存在排班冲突"),
-                "conflicts": conflicts_data,
+                "conflicts": resolve_result.get("conflicts", []),
                 "strategy": conflict_strategy
             }
         )

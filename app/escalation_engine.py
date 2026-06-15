@@ -389,7 +389,7 @@ def resolve_duty_conflicts(
                         start_time=overlap_end,
                         end_time=conflict.end_time,
                         team=conflict.team,
-                        description=conflict.description + " (自动拆分)"
+                        description=(conflict.description or "") + " (自动拆分)"
                     )
                     conflict.end_time = new_end
                     db.add(split_schedule)
@@ -402,7 +402,7 @@ def resolve_duty_conflicts(
         elif strategy == "reject":
             return {
                 "conflicts": [
-                    {"id": c.id, "start_time": c.start_time, "end_time": c.end_time, "duty_type": c.duty_type}
+                    {"id": c.id, "start_time": c.start_time.isoformat(), "end_time": c.end_time.isoformat(), "duty_type": c.duty_type.value if hasattr(c.duty_type, "value") else str(c.duty_type)}
                     for c in conflicts
                 ],
                 "resolved": [],
@@ -413,7 +413,7 @@ def resolve_duty_conflicts(
         elif strategy == "keep_existing":
             return {
                 "conflicts": [
-                    {"id": c.id, "start_time": c.start_time, "end_time": c.end_time, "duty_type": c.duty_type}
+                    {"id": c.id, "start_time": c.start_time.isoformat(), "end_time": c.end_time.isoformat(), "duty_type": c.duty_type.value if hasattr(c.duty_type, "value") else str(c.duty_type)}
                     for c in conflicts
                 ],
                 "resolved": [],
@@ -425,7 +425,7 @@ def resolve_duty_conflicts(
     db.commit()
     return {
         "conflicts": [
-            {"id": c.id, "start_time": c.start_time, "end_time": c.end_time, "duty_type": c.duty_type}
+            {"id": c.id, "start_time": c.start_time.isoformat(), "end_time": c.end_time.isoformat(), "duty_type": c.duty_type.value if hasattr(c.duty_type, "value") else str(c.duty_type)}
             for c in conflicts
         ],
         "resolved": resolved,
